@@ -1,0 +1,104 @@
+name: FreeRing
+options:
+  bundleIdPrefix: com.freering
+  deploymentTarget:
+    iOS: "17.0"
+  xcodeVersion: "16.0"
+  createIntermediateGroups: true
+  defaultConfig: Debug
+
+settings:
+  base:
+    SWIFT_VERSION: "5.10"
+    IPHONEOS_DEPLOYMENT_TARGET: "17.0"
+    TARGETED_DEVICE_FAMILY: "1"
+    ENABLE_USER_SCRIPT_SANDBOXING: "NO"
+    ENABLE_DEBUG_DYLIB: "NO"
+
+targets:
+  FreeRingProtocol:
+    type: framework
+    platform: iOS
+    sources:
+      - path: Sources/FreeRingProtocol
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.freering.protocol
+        DEFINES_MODULE: "YES"
+        GENERATE_INFOPLIST_FILE: "YES"
+    dependencies:
+      - sdk: CoreBluetooth.framework
+
+  FreeRingCore:
+    type: framework
+    platform: iOS
+    sources:
+      - path: Sources/FreeRingCore
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.freering.core
+        DEFINES_MODULE: "YES"
+        GENERATE_INFOPLIST_FILE: "YES"
+    dependencies:
+      - target: FreeRingProtocol
+      - sdk: libsqlite3.tbd
+      - sdk: libz.tbd
+
+  FreeRing:
+    type: application
+    platform: iOS
+    sources:
+      - path: Sources/FreeRingApp
+    dependencies:
+      - target: FreeRingProtocol
+      - target: FreeRingCore
+      - sdk: HealthKit.framework
+        weak: true
+      - sdk: Accelerate.framework
+      - sdk: libz.tbd
+      - sdk: libsqlite3.tbd
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.freering.app
+        INFOPLIST_FILE: Sources/FreeRingApp/Info.plist
+        CODE_SIGN_ENTITLEMENTS: Sources/FreeRingApp/FreeRing.entitlements
+        CODE_SIGN_STYLE: Automatic
+      configs:
+        Debug:
+          SWIFT_ACTIVE_COMPILATION_CONDITIONS: "DEBUG"
+
+  FreeRingTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: Tests/FreeRingTests
+    dependencies:
+      - target: FreeRing
+      - target: FreeRingProtocol
+      - target: FreeRingCore
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.freering.tests
+        INFOPLIST_FILE: Tests/FreeRingTests/Info.plist
+        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/FreeRing.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/FreeRing"
+        BUNDLE_LOADER: "$(TEST_HOST)"
+      configs:
+        Debug:
+          SWIFT_ACTIVE_COMPILATION_CONDITIONS: "DEBUG"
+
+schemes:
+  FreeRing:
+    build:
+      targets:
+        FreeRingProtocol: all
+        FreeRingCore: all
+        FreeRing: all
+        FreeRingTests: [test]
+    run:
+      config: Debug
+    test:
+      config: Debug
+      targets:
+        - FreeRingTests
+    archive:
+      config: Release

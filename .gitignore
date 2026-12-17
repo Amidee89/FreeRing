@@ -1,0 +1,22 @@
+# Xcode / XcodeGen / SwiftPM
+FreeRing.xcodeproj/
+*.xcodeproj/xcshareddata/
+*.xcodeproj/project.xcworkspace/
+*.xcworkspace/
+xcuserdata/
+*.xcuserstate
+DerivedData/
+build/
+.build/
+.swiftpm/
+*.ipa
+*.dSYM
+*.dSYM.zip
+
+# Local exports, captures, and macOS metadata
+exports/
+freering_ble_diagnostics_*.txt
+*.zip
+*.log
+.DS_Store
+Thumbs.db
