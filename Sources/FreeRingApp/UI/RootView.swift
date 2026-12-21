@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit.UIGestureRecognizerSubclass
 import FreeRingProtocol
 import FreeRingCore
 
@@ -71,17 +72,21 @@ struct RootView: View {
                 Label("Vitals & Stress", systemImage: "heart.text.square.fill")
             }
         }
-        .simultaneousGesture(
-            TapGesture().onEnded {
+        .background(
+            UserActivityTouchObserver {
                 store.noteUserActivity()
             }
         )
         .onChange(of: selectedTab) { _, _ in
             store.noteUserActivity()
         }
+        .onChange(of: viewScope) { _, _ in
+            store.noteUserActivity()
+        }
         .onChange(of: scenePhase) { _, newPhase in
             switch newPhase {
             case .active:
+                store.refreshEnrollmentCheckScanIfNeeded()
                 Task {
                     await handleInactivityCheck()
                     await store.autoSyncIfNeeded(
@@ -90,6 +95,9 @@ struct RootView: View {
                     )
                 }
             case .background:
+                if store.onboardingStep == .ringEnrollmentCheck && !store.hasAttachedRing && !store.isBusy && store.connectionPhase == .scanning {
+                    store.stopScan()
+                }
                 BackgroundSyncScheduler.scheduleNextRefresh()
             default:
                 break
@@ -158,6 +166,81 @@ struct RootView: View {
     }
 }
 
+/// Passively records window touches for the inactivity timer without competing with TabView or controls.
+private struct UserActivityTouchObserver: UIViewRepresentable {
+    let onActivity: () -> Void
+
+    func makeUIView(context: Context) -> ObserverView {
+        let view = ObserverView()
+        view.backgroundColor = .clear
+        view.isUserInteractionEnabled = false
+        view.onActivity = onActivity
+        return view
+    }
+
+    func updateUIView(_ uiView: ObserverView, context: Context) {
+        uiView.onActivity = onActivity
+    }
+
+    static func dismantleUIView(_ uiView: ObserverView, coordinator: ()) {
+        uiView.detachRecognizer()
+    }
+
+    final class ObserverView: UIView {
+        var onActivity: (() -> Void)?
+        private var recognizer: PassiveTouchRecognizer?
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            detachRecognizer()
+            guard let window else { return }
+            let rec = PassiveTouchRecognizer { [weak self] in
+                self?.onActivity?()
+            }
+            window.addGestureRecognizer(rec)
+            recognizer = rec
+        }
+
+        func detachRecognizer() {
+            if let recognizer {
+                recognizer.view?.removeGestureRecognizer(recognizer)
+                self.recognizer = nil
+            }
+        }
+    }
+
+    private final class PassiveTouchRecognizer: UIGestureRecognizer, UIGestureRecognizerDelegate {
+        private let onTouch: () -> Void
+        private var lastReported: TimeInterval = 0
+
+        init(onTouch: @escaping () -> Void) {
+            self.onTouch = onTouch
+            super.init(target: nil, action: nil)
+            cancelsTouchesInView = false
+            delaysTouchesBegan = false
+            delaysTouchesEnded = false
+            requiresExclusiveTouchType = false
+            delegate = self
+        }
+
+        override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+            let now = CACurrentMediaTime()
+            if now - lastReported >= 5 {
+                lastReported = now
+                onTouch()
+            }
+            state = .failed
+        }
+
+        func gestureRecognizer(
+            _ gestureRecognizer: UIGestureRecognizer,
+            shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
+        ) -> Bool {
+            true
+        }
+    }
+}
+
 // MARK: - App Settings & Apple Health Sync Sheet
 
 struct AppSettingsView: View {
@@ -169,6 +252,8 @@ struct AppSettingsView: View {
     var body: some View {
         NavigationStack {
             Form {
+                AppIconSettingsSection()
+
                 Section {
                     Toggle("Write Data to Apple Health", isOn: Binding(
                         get: { hkSync.isWriteEnabled },

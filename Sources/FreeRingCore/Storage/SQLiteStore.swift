@@ -109,9 +109,16 @@ public enum SQLiteStoreError: Error, LocalizedError {
     }
 }
 
+public enum OnboardingStep: String, Codable, Equatable, Sendable {
+    case biometrics
+    case ringEnrollmentCheck
+    case complete
+}
+
 public struct SQLiteStartupSnapshot: Sendable {
     public let profiles: [StoredRingProfile]
     public let biometricsProfile: UserBiometricsProfile
+    public let onboardingStep: OnboardingStep
     public let availableDays: [String]
     public let allSummaries: [DailyMetricsSummary]
     public let selectedDaySummary: DailyMetricsSummary?
@@ -157,6 +164,7 @@ public actor SQLiteStore {
         let decoder = JSONDecoder()
         let profiles = (try? queryProfiles(db: handle, decoder: decoder)) ?? []
         let biometrics = queryBiometricsProfile(db: handle, decoder: decoder)
+        let onboardingStep = queryOnboardingStep(db: handle, hasSavedProfiles: !profiles.isEmpty)
         let ringId = profiles.first?.peripheralId
 
         var days = (try? queryAvailableDayKeys(db: handle, ringId: ringId)) ?? []
@@ -189,6 +197,7 @@ public actor SQLiteStore {
         return SQLiteStartupSnapshot(
             profiles: profiles,
             biometricsProfile: biometrics,
+            onboardingStep: onboardingStep,
             availableDays: days,
             allSummaries: summaries,
             selectedDaySummary: selected,
@@ -198,6 +207,7 @@ public actor SQLiteStore {
         return SQLiteStartupSnapshot(
             profiles: profiles,
             biometricsProfile: biometrics,
+            onboardingStep: onboardingStep,
             availableDays: days,
             allSummaries: summaries,
             selectedDaySummary: selected
@@ -674,6 +684,39 @@ public actor SQLiteStore {
         defer { sqlite3_finalize(stmt) }
         guard sqlite3_step(stmt) == SQLITE_ROW else { return UserBiometricsProfile() }
         return (try? decoder.decode(UserBiometricsProfile.self, from: stmtBlob(stmt, 0))) ?? UserBiometricsProfile()
+    }
+
+    public func saveOnboardingStep(_ step: OnboardingStep) throws {
+        let data = Data(step.rawValue.utf8)
+        let sql = "INSERT INTO app_settings(key, value) VALUES('onboarding_step', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value;"
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else {
+            throw SQLiteStoreError.prepareFailed(lastErr())
+        }
+        defer { sqlite3_finalize(stmt) }
+        bindBlob(stmt, 1, data)
+        sqlite3_step(stmt)
+    }
+
+    public func loadOnboardingStep(hasSavedProfiles: Bool) -> OnboardingStep {
+        Self.queryOnboardingStep(db: db, hasSavedProfiles: hasSavedProfiles)
+    }
+
+    private static func queryOnboardingStep(db: OpaquePointer?, hasSavedProfiles: Bool) -> OnboardingStep {
+        if hasSavedProfiles {
+            return .complete
+        }
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, "SELECT value FROM app_settings WHERE key = 'onboarding_step';", -1, &stmt, nil) == SQLITE_OK else {
+            return .biometrics
+        }
+        defer { sqlite3_finalize(stmt) }
+        guard sqlite3_step(stmt) == SQLITE_ROW,
+              let raw = String(data: stmtBlob(stmt, 0), encoding: .utf8),
+              let step = OnboardingStep(rawValue: raw) else {
+            return .biometrics
+        }
+        return step
     }
 
     // MARK: - Helpers

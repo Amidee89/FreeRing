@@ -89,20 +89,21 @@ struct DayExplorerView: View {
                         organizeBanner
                     }
 
-                    dateRangeBanner
+                    let hasEmptyDayWithoutRing = viewScope == .day && store.selectedDaySummary == nil && store.availableDays.isEmpty
+                    let showStandaloneOnboardingCard = store.hasLoadedInitialState && !store.hasAttachedRing && hasEmptyDayWithoutRing
 
-                    if store.hasLoadedInitialState && !store.hasAttachedRing && store.selectedDaySummary != nil {
-                        NoRingAttachedCard(isCompact: true) {
-                            showConnectSheet = true
-                        }
+                    if !showStandaloneOnboardingCard {
+                        dateRangeBanner
+                    }
+
+                    if store.hasLoadedInitialState && !store.hasAttachedRing && !hasEmptyDayWithoutRing {
+                        onboardingCard(isCompact: true)
                     }
 
                     switch viewScope {
                     case .day:
-                        if store.hasLoadedInitialState && !store.hasAttachedRing && store.selectedDaySummary == nil && store.availableDays.isEmpty {
-                            NoRingAttachedCard(isCompact: false) {
-                                showConnectSheet = true
-                            }
+                        if showStandaloneOnboardingCard {
+                            onboardingCard(isCompact: false)
                         } else {
                             let summary = store.selectedDaySummary ?? DailyMetricsSummary(dayKey: store.selectedDayKey)
                             Group {
@@ -150,6 +151,7 @@ struct DayExplorerView: View {
                 .padding(.vertical, 10)
             }
             .background(FRTheme.groupedBackground)
+            .scrollDismissesKeyboard(.interactively)
             .navigationTitle(section.rawValue)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -198,7 +200,7 @@ struct DayExplorerView: View {
                             Button {
                                 showSettingsSheet = true
                             } label: {
-                                Label("Settings & Apple Health", systemImage: "gearshape")
+                                Label("Settings", systemImage: "gearshape")
                             }
 
                             Button {
@@ -252,6 +254,30 @@ struct DayExplorerView: View {
                 ConnectRingSheet()
                     .environmentObject(store)
             }
+        }
+    }
+
+    // MARK: - Onboarding & Ring Enrollment Sequence
+
+    @ViewBuilder
+    private func onboardingCard(isCompact: Bool) -> some View {
+        switch store.onboardingStep {
+        case .biometrics:
+            BiometricsOnboardingCard(initialProfile: store.biometricsProfile) { updatedProfile in
+                Task { await store.completeBiometricsOnboarding(with: updatedProfile) }
+            }
+        case .ringEnrollmentCheck:
+            RingEnrollmentCheckCard(
+                onBack: { store.returnToBiometricsOnboarding() },
+                onContinue: { store.completeEnrollmentCheck() }
+            )
+        case .complete:
+            NoRingAttachedCard(
+                isCompact: isCompact,
+                stepLabel: isCompact ? nil : "Step 3 of 3 · Pair Ring",
+                onConnectTapped: { showConnectSheet = true },
+                onCheckPairedRingsTapped: { store.reopenEnrollmentCheck() }
+            )
         }
     }
 

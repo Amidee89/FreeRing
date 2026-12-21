@@ -102,6 +102,7 @@ public final class BLETransport: NSObject, @unchecked Sendable {
     private var discoveryWaiters: [(waiterId: UUID, preferredId: UUID?, cont: CheckedContinuation<UUID?, Never>)] = []
     private var cachedState: CBManagerState = .unknown
     private var wantsScan: Bool = false
+    private var wantsSystemConnectedCheck: Bool = false
     private var loggedDiscoveredInScan: Set<UUID> = []
     private var lastOuraAdvLogAt: [UUID: Date] = [:]
     private var lastEmitDate: Date = .distantPast
@@ -149,26 +150,13 @@ public final class BLETransport: NSObject, @unchecked Sendable {
     public func startScanning(includeConnectedSystemRings: Bool = true) {
         queue.async {
             self.wantsScan = true
+            self.wantsSystemConnectedCheck = includeConnectedSystemRings
             self.loggedDiscoveredInScan.removeAll()
             self.lastOuraAdvLogAt.removeAll()
             self.discoveredById.removeAll()
 
-            if includeConnectedSystemRings {
-                let ringConnected = self.central.retrieveConnectedPeripherals(withServices: [RingConstants.serviceUUID])
-                for p in ringConnected {
-                    self.recordSystemConnected(p, services: [RingConstants.serviceUUID.uuidString], forceOura: true)
-                }
-                let otherConnected = self.central.retrieveConnectedPeripherals(withServices: [
-                    RingConstants.dfuServiceUUID,
-                    RingConstants.legacyDfuServiceUUID,
-                    RingConstants.deviceInformationServiceUUID,
-                    RingConstants.batteryServiceUUID
-                ])
-                for p in otherConnected where self.discoveredById[p.identifier] == nil {
-                    let isOuraName = (p.name ?? "").localizedCaseInsensitiveContains("oura")
-                        || (p.name ?? "").localizedCaseInsensitiveContains("dfutarg")
-                    self.recordSystemConnected(p, services: [], forceOura: isOuraName)
-                }
+            if includeConnectedSystemRings && self.central.state == .poweredOn {
+                self.discoverSystemConnectedPeripherals()
             }
             self.emitDiscovered(force: true)
 
@@ -178,6 +166,24 @@ public final class BLETransport: NSObject, @unchecked Sendable {
                 return
             }
             self.beginUnfilteredAirScan()
+        }
+    }
+
+    private func discoverSystemConnectedPeripherals() {
+        let ringConnected = central.retrieveConnectedPeripherals(withServices: [RingConstants.serviceUUID])
+        for p in ringConnected {
+            recordSystemConnected(p, services: [RingConstants.serviceUUID.uuidString], forceOura: true)
+        }
+        let otherConnected = central.retrieveConnectedPeripherals(withServices: [
+            RingConstants.dfuServiceUUID,
+            RingConstants.legacyDfuServiceUUID,
+            RingConstants.deviceInformationServiceUUID,
+            RingConstants.batteryServiceUUID
+        ])
+        for p in otherConnected where discoveredById[p.identifier] == nil {
+            let isOuraName = (p.name ?? "").localizedCaseInsensitiveContains("oura")
+                || (p.name ?? "").localizedCaseInsensitiveContains("dfutarg")
+            recordSystemConnected(p, services: [], forceOura: isOuraName)
         }
     }
 
@@ -236,6 +242,7 @@ public final class BLETransport: NSObject, @unchecked Sendable {
     public func clearCachedPeripherals() {
         queue.async {
             self.wantsScan = false
+            self.wantsSystemConnectedCheck = false
             self.autoConnectOuraArmed = false
             self.connectAttemptToken = nil
             self.connectRetryGeneration += 1
@@ -715,6 +722,10 @@ extension BLETransport: CBCentralManagerDelegate {
             if activePeripheral?.state == .connected && writeChar != nil && notifyChar != nil {
                 onPhaseChanged?(.ready)
             } else if wantsScan {
+                if wantsSystemConnectedCheck {
+                    discoverSystemConnectedPeripherals()
+                    emitDiscovered(force: true)
+                }
                 beginUnfilteredAirScan()
             } else {
                 onPhaseChanged?(.disconnected)

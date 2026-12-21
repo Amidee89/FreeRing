@@ -208,40 +208,571 @@ struct DiagnosticsConsoleSheet: View {
     }
 }
 
+private func openIOSSettings() {
+    if let url = URL(string: UIApplication.openSettingsURLString) {
+        UIApplication.shared.open(url)
+    }
+}
+
+enum OnboardingBiometricsParser {
+    static func parseDecimal(_ raw: String) -> Double? {
+        let normalized = raw
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: ",", with: ".")
+        guard !normalized.isEmpty, let value = Double(normalized), value.isFinite else {
+            return nil
+        }
+        return value
+    }
+
+    static func formatDecimal(_ value: Double) -> String {
+        if value.rounded() == value {
+            return String(Int(value))
+        }
+        return String(format: "%.1f", value)
+    }
+
+    static func validatedProfile(
+        base: UserBiometricsProfile,
+        ageYears: Int,
+        biologicalSex: UserBiometricsProfile.BiologicalSex,
+        heightText: String,
+        weightText: String
+    ) -> UserBiometricsProfile? {
+        guard let height = parseDecimal(heightText), (100.0...250.0).contains(height),
+              let weight = parseDecimal(weightText), (25.0...300.0).contains(weight) else {
+            return nil
+        }
+        var updated = base
+        updated.ageYears = min(110, max(10, ageYears))
+        updated.biologicalSex = biologicalSex
+        updated.heightCm = height
+        updated.weightKg = weight
+        return updated
+    }
+}
+
+private struct OnboardingStepBadge: View {
+    let text: String
+
+    var body: some View {
+        Text(text)
+            .font(.caption2.weight(.semibold))
+            .padding(.horizontal, 8)
+            .padding(.vertical, 3)
+            .background(Color.accentColor.opacity(0.14))
+            .foregroundStyle(Color.accentColor)
+            .clipShape(Capsule())
+    }
+}
+
+/// First-open onboarding card capturing the biometric covariates needed by FreeRing's algorithms.
+struct BiometricsOnboardingCard: View {
+    let initialProfile: UserBiometricsProfile
+    let onContinue: (UserBiometricsProfile) -> Void
+
+    @State private var ageYears: Int
+    @State private var biologicalSex: UserBiometricsProfile.BiologicalSex
+    @State private var heightText: String
+    @State private var weightText: String
+
+    init(
+        initialProfile: UserBiometricsProfile,
+        onContinue: @escaping (UserBiometricsProfile) -> Void
+    ) {
+        self.initialProfile = initialProfile
+        self.onContinue = onContinue
+        self._ageYears = State(initialValue: initialProfile.ageYears)
+        self._biologicalSex = State(initialValue: initialProfile.biologicalSex)
+        self._heightText = State(initialValue: OnboardingBiometricsParser.formatDecimal(initialProfile.heightCm))
+        self._weightText = State(initialValue: OnboardingBiometricsParser.formatDecimal(initialProfile.weightKg))
+    }
+
+    private var validatedProfile: UserBiometricsProfile? {
+        OnboardingBiometricsParser.validatedProfile(
+            base: initialProfile,
+            ageYears: ageYears,
+            biologicalSex: biologicalSex,
+            heightText: heightText,
+            weightText: weightText
+        )
+    }
+
+    private var heightError: Bool {
+        guard let v = OnboardingBiometricsParser.parseDecimal(heightText) else { return true }
+        return !(100.0...250.0).contains(v)
+    }
+
+    private var weightError: Bool {
+        guard let v = OnboardingBiometricsParser.parseDecimal(weightText) else { return true }
+        return !(25.0...300.0).contains(v)
+    }
+
+    var body: some View {
+        FRCard {
+            VStack(alignment: .leading, spacing: 14) {
+                HStack {
+                    OnboardingStepBadge(text: "Step 1 of 3 · Profile")
+                    Spacer()
+                    Image(systemName: "person.crop.circle.badge.checkmark")
+                        .font(.title3)
+                        .foregroundStyle(Color.accentColor)
+                }
+
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Welcome to FreeRing")
+                        .font(.title3.weight(.bold))
+                    Text("Used for calories, BMI, and ranges. Stored on device.")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
+
+                VStack(spacing: 12) {
+                    HStack {
+                        Text("Age")
+                            .font(.subheadline.weight(.medium))
+                        Spacer()
+                        Stepper("\(ageYears) yrs", value: $ageYears, in: 10...110)
+                            .labelsHidden()
+                        Text("\(ageYears) yrs")
+                            .font(.subheadline.weight(.semibold).monospacedDigit())
+                            .frame(minWidth: 56, alignment: .trailing)
+                    }
+
+                    Divider()
+
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Biological Sex")
+                            .font(.subheadline.weight(.medium))
+                        Picker("Biological Sex", selection: $biologicalSex) {
+                            ForEach(UserBiometricsProfile.BiologicalSex.allCases, id: \.self) { sex in
+                                Text(sex.label).tag(sex)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+                    }
+
+                    Divider()
+
+                    HStack(spacing: 12) {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("Height (cm)")
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(.secondary)
+                            TextField("175", text: $heightText)
+                                .keyboardType(.decimalPad)
+                                .textFieldStyle(.roundedBorder)
+                            if heightError {
+                                Text("100–250 cm")
+                                    .font(.caption2)
+                                    .foregroundStyle(.red)
+                            }
+                        }
+
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("Weight (kg)")
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(.secondary)
+                            TextField("72", text: $weightText)
+                                .keyboardType(.decimalPad)
+                                .textFieldStyle(.roundedBorder)
+                            if weightError {
+                                Text("25–300 kg")
+                                    .font(.caption2)
+                                    .foregroundStyle(.red)
+                            }
+                        }
+                    }
+                }
+                .padding(12)
+                .background(FRTheme.elevatedSurface)
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+
+                Label("Ring size & model sync automatically.", systemImage: "circle.circle")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+
+                Button {
+                    if let profile = validatedProfile {
+                        onContinue(profile)
+                    }
+                } label: {
+                    Text("Save & Continue")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.large)
+                .disabled(validatedProfile == nil)
+            }
+        }
+    }
+}
+
+/// Pre-pairing card checking for rings currently connected to iOS and warning users to unenroll from other apps
+/// and forget any stale iOS Bluetooth pairing before/after factory reset.
+struct RingEnrollmentCheckCard: View {
+    @EnvironmentObject private var store: RingStore
+    let onBack: () -> Void
+    let onContinue: () -> Void
+
+    @State private var confirmsDetectedRing: Bool?
+
+    private var systemRings: [DiscoveredRingPeripheral] {
+        store.systemConnectedOuraRings
+    }
+
+    private var nearbyNonSystemRings: [DiscoveredRingPeripheral] {
+        store.discoveredOuraRings.filter { !$0.isAlreadyConnectedBySystem }
+    }
+
+    var body: some View {
+        FRCard {
+            VStack(alignment: .leading, spacing: 14) {
+                HStack {
+                    OnboardingStepBadge(text: "Step 2 of 3 · Before You Pair")
+                    Spacer()
+                    Image(systemName: headerIcon)
+                        .font(.title3)
+                        .foregroundStyle(headerColor)
+                }
+
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Before You Pair")
+                        .font(.title3.weight(.bold))
+                    Text("Checking for an already-paired ring.")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
+
+                bluetoothStatusView
+
+                if !systemRings.isEmpty {
+                    detectedPairedRingsSection
+                } else {
+                    noSystemRingDetectedSection
+                }
+
+                VStack(spacing: 10) {
+                    Button {
+                        onContinue()
+                    } label: {
+                        Label("Continue to Pair Ring", systemImage: "arrow.right.circle.fill")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.large)
+
+                    HStack {
+                        Button {
+                            store.startScan()
+                        } label: {
+                            Label("Check Again", systemImage: "arrow.clockwise")
+                        }
+                        .font(.caption.weight(.medium))
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .disabled(store.isBusy)
+
+                        Spacer()
+
+                        Button("Edit Profile") {
+                            onBack()
+                        }
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.secondary)
+                    }
+                }
+            }
+        }
+        .onAppear {
+            if store.connectionPhase != .scanning && !store.isBusy && store.connectionPhase != .ready {
+                store.startScan()
+            }
+        }
+        .onChange(of: systemRings.map(\.id)) { oldIds, newIds in
+            if oldIds != newIds {
+                confirmsDetectedRing = nil
+            }
+        }
+    }
+
+    private var headerIcon: String {
+        if !systemRings.isEmpty { return "exclamationmark.triangle.fill" }
+        if store.connectionPhase == .poweredOff || store.connectionPhase == .unauthorized { return "antenna.radiowaves.left.and.right.slash" }
+        return "checkmark.shield.fill"
+    }
+
+    private var headerColor: Color {
+        if !systemRings.isEmpty || store.connectionPhase == .poweredOff || store.connectionPhase == .unauthorized {
+            return .orange
+        }
+        return Color.accentColor
+    }
+
+    @ViewBuilder
+    private var bluetoothStatusView: some View {
+        switch store.connectionPhase {
+        case .poweredOff:
+            HStack(alignment: .top, spacing: 8) {
+                Image(systemName: "wifi.exclamationmark")
+                    .foregroundStyle(.orange)
+                    .padding(.top, 1)
+                Text("Bluetooth is off. Turn it on to scan, or continue.")
+                    .font(.caption)
+                    .foregroundStyle(.primary)
+            }
+            .padding(10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color.orange.opacity(0.12))
+            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+
+        case .unauthorized:
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(alignment: .top, spacing: 8) {
+                    Image(systemName: "hand.raised.fill")
+                        .foregroundStyle(.orange)
+                        .padding(.top, 1)
+                    Text("Bluetooth access is off. Allow it in Settings.")
+                        .font(.caption)
+                        .foregroundStyle(.primary)
+                }
+                Button {
+                    openIOSSettings()
+                } label: {
+                    Label("Open Settings", systemImage: "gear")
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+            }
+            .padding(10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color.orange.opacity(0.12))
+            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+
+        case .scanning:
+            HStack(spacing: 8) {
+                ProgressView()
+                    .controlSize(.small)
+                Text("Checking nearby rings…")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
+        default:
+            EmptyView()
+        }
+    }
+
+    private var detectedPairedRingsSection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: 8) {
+                Label("Paired Ring Detected", systemImage: "dot.radiowaves.left.and.right")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.orange)
+
+                ForEach(systemRings) { ring in
+                    HStack(spacing: 8) {
+                        Image(systemName: "circle.circle.fill")
+                            .foregroundStyle(.orange)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(ring.name)
+                                .font(.subheadline.weight(.semibold))
+                            Text("\(String(ring.id.uuidString.prefix(8)))…")
+                                .font(.caption2.monospaced())
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Text("Connected in iOS")
+                            .font(.caption2.weight(.semibold))
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2)
+                            .background(Color.orange.opacity(0.18))
+                            .foregroundStyle(.orange)
+                            .clipShape(Capsule())
+                    }
+                    .padding(10)
+                    .background(FRTheme.cardBackground)
+                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                }
+
+                Text("Is this your ring?")
+                    .font(.subheadline.weight(.medium))
+                    .padding(.top, 2)
+
+                HStack(spacing: 8) {
+                    Button {
+                        withAnimation { confirmsDetectedRing = true }
+                    } label: {
+                        Text("Yes")
+                            .font(.caption.weight(.semibold))
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(confirmsDetectedRing == true ? .orange : .accentColor)
+                    .controlSize(.small)
+
+                    Button {
+                        withAnimation { confirmsDetectedRing = false }
+                    } label: {
+                        Text("No")
+                            .font(.caption.weight(.semibold))
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered)
+                    .tint(confirmsDetectedRing == false ? .primary : .secondary)
+                    .controlSize(.small)
+                }
+            }
+            .padding(12)
+            .background(Color.orange.opacity(0.10))
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+
+            if confirmsDetectedRing != false {
+                unenrollFromOtherAppsWarningBox(isEmphasized: true)
+                forgetBluetoothPairingBox
+            } else {
+                unenrollFromOtherAppsWarningBox(isEmphasized: false)
+            }
+        }
+    }
+
+    private var noSystemRingDetectedSection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            if store.connectionPhase != .poweredOff && store.connectionPhase != .unauthorized {
+                HStack(alignment: .top, spacing: 8) {
+                    Image(systemName: "info.circle.fill")
+                        .foregroundStyle(.secondary)
+                        .padding(.top, 1)
+                    Text("No ring connected right now. Check below if used before.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(FRTheme.elevatedSurface)
+                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            }
+
+            if let nearby = nearbyNonSystemRings.first {
+                let stateLabel: String = {
+                    if nearby.ouraAdvertisement?.inFactoryReset == true {
+                        return "Blue light · Factory reset"
+                    }
+                    if nearby.ouraAdvertisement?.inPairingMode == true {
+                        return "Pairing mode"
+                    }
+                    if nearby.ouraAdvertisement?.requiresPairingActivation == true {
+                        return "Reseat on charger"
+                    }
+                    return "Nearby"
+                }()
+                HStack(spacing: 8) {
+                    Image(systemName: nearby.ouraAdvertisement?.inFactoryReset == true ? "checkmark.seal.fill" : "dot.radiowaves.left.and.right")
+                        .foregroundStyle(nearby.ouraAdvertisement?.inFactoryReset == true ? .blue : .green)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("Nearby ring spotted: \(nearby.name)")
+                            .font(.caption.weight(.semibold))
+                        Text(stateLabel)
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                }
+                .padding(10)
+                .background(FRTheme.elevatedSurface)
+                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            }
+
+            unenrollFromOtherAppsWarningBox(isEmphasized: false)
+            forgetBluetoothPairingBox
+        }
+    }
+
+    private func unenrollFromOtherAppsWarningBox(isEmphasized: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Label("Unenroll From Other Apps", systemImage: "app.badge.checkmark")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(isEmphasized ? .orange : .primary)
+            Text("Remove or delete other ring apps nearby so they don't keep reconnecting.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(isEmphasized ? Color.orange.opacity(0.10) : FRTheme.elevatedSurface)
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+    }
+
+    private var forgetBluetoothPairingBox: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Label("Forget Old Bluetooth Pairing", systemImage: "gearshape.2.fill")
+                .font(.subheadline.weight(.semibold))
+            Text("If previously paired: Settings → Bluetooth → (i) → Forget This Device.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(FRTheme.elevatedSurface)
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+    }
+}
+
 /// Onboarding / status card shown whenever no physical Oura Ring is attached to FreeRing.
 struct NoRingAttachedCard: View {
     var isCompact: Bool = false
+    var stepLabel: String? = nil
     let onConnectTapped: () -> Void
+    var onCheckPairedRingsTapped: (() -> Void)? = nil
 
     var body: some View {
         FRCard {
             if isCompact {
-                HStack(spacing: 12) {
-                    Image(systemName: "dot.radiowaves.left.and.right")
-                        .font(.title2)
-                        .foregroundStyle(Color.accentColor)
-                        .frame(width: 40, height: 40)
-                        .background(Color.accentColor.opacity(0.12))
-                        .clipShape(Circle())
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 12) {
+                        Image(systemName: "dot.radiowaves.left.and.right")
+                            .font(.title2)
+                            .foregroundStyle(Color.accentColor)
+                            .frame(width: 40, height: 40)
+                            .background(Color.accentColor.opacity(0.12))
+                            .clipShape(Circle())
 
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("No Oura Ring Attached")
-                            .font(.subheadline.weight(.semibold))
-                        Text("Connect your physical ring to sync new telemetry.")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("No Oura Ring Attached")
+                                .font(.subheadline.weight(.semibold))
+                            Text("Connect your physical ring to sync new telemetry.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+
+                        Spacer()
+
+                        Button("Connect") {
+                            onConnectTapped()
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
                     }
 
-                    Spacer()
-
-                    Button("Connect") {
-                        onConnectTapped()
+                    if let onCheckPairedRingsTapped {
+                        Button("Check existing pairing") {
+                            onCheckPairedRingsTapped()
+                        }
+                        .font(.caption2.weight(.medium))
+                        .foregroundStyle(.secondary)
                     }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.small)
                 }
             } else {
                 VStack(spacing: 14) {
+                    if let stepLabel {
+                        HStack {
+                            OnboardingStepBadge(text: stepLabel)
+                            Spacer()
+                        }
+                    }
+
                     Image(systemName: "circle.circle.fill")
                         .font(.system(size: 46))
                         .foregroundStyle(Color.accentColor)
@@ -249,7 +780,7 @@ struct NoRingAttachedCard: View {
                     Text("No Oura Ring Attached")
                         .font(.headline)
 
-                    Text("Scan for a nearby Oura Ring to claim and pair it automatically. Take your ring off its powered charger and place it back on until a white light pulses slowly (or blue if factory-reset).")
+                    Text("Reseat your ring on its charger until a white or blue light pulses, then scan.")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
@@ -262,6 +793,14 @@ struct NoRingAttachedCard: View {
                     }
                     .buttonStyle(.borderedProminent)
                     .controlSize(.large)
+
+                    if let onCheckPairedRingsTapped {
+                        Button("Check existing pairing") {
+                            onCheckPairedRingsTapped()
+                        }
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.secondary)
+                    }
                 }
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 12)
@@ -684,6 +1223,8 @@ struct ClaimedRingResetView: View {
                             .font(.subheadline)
                         Label("Factory reset erases stored pairing info and unsynced data on the ring.", systemImage: "exclamationmark.triangle")
                             .font(.subheadline)
+                        Label("Unenroll the ring from any other app (or delete those apps) on this iPhone and nearby devices so they stop trying to reconnect after the reset.", systemImage: "app.badge.checkmark")
+                            .font(.subheadline)
                         Label("After reset turns the ring blue, if this iPhone was paired before, you'll be asked to tap Forget This Device in Settings -> Bluetooth before claiming.", systemImage: "lock.shield")
                             .font(.subheadline)
                     }
@@ -726,17 +1267,6 @@ struct ClaimedRingResetView: View {
                     .buttonStyle(.borderedProminent)
                     .tint(.blue)
                     .controlSize(.large)
-                    .disabled(store.isBusy)
-
-                    Button {
-                        if let url = URL(string: UIApplication.openSettingsURLString) {
-                            UIApplication.shared.open(url)
-                        }
-                    } label: {
-                        Label("Open iOS Settings", systemImage: "gear")
-                            .frame(maxWidth: .infinity)
-                    }
-                    .buttonStyle(.bordered)
                     .disabled(store.isBusy)
                 } else {
                     Button(role: .destructive) {

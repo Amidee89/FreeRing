@@ -39,6 +39,7 @@ public final class RingStore: ObservableObject {
             Task { try? await db.saveBiometricsProfile(biometricsProfile) }
         }
     }
+    @Published public private(set) var onboardingStep: OnboardingStep = .biometrics
 
     @Published public private(set) var hasLoadedInitialState: Bool = false
     @Published public var isBusy: Bool = false
@@ -62,6 +63,7 @@ public final class RingStore: ObservableObject {
     private var autoRecomputedKeysThisLaunch: Set<String> = []
     private var initialLoadTask: Task<Void, Never>?
     private var loadGeneration: Int = 0
+    private var hasUserUpdatedOnboardingStep = false
 
     /// Minimum interval (15 min) between automatic foreground / background ring downloads.
     nonisolated public static let autoSyncIntervalSeconds: TimeInterval = 15 * 60
@@ -87,6 +89,7 @@ public final class RingStore: ObservableObject {
         let initialDayKey = self.selectedDayKey
         if let snap = SQLiteStore.loadStartupSnapshotSync(databaseURL: databaseURL, dayKey: initialDayKey) {
             self.biometricsProfile = snap.biometricsProfile
+            self.onboardingStep = snap.onboardingStep
             self.savedProfiles = snap.profiles
             if let first = snap.profiles.first {
                 self.activeProfile = first
@@ -154,6 +157,12 @@ public final class RingStore: ObservableObject {
                     productInfo = p.productInfo
                     capabilities = p.capabilities
                 }
+            }
+        }
+        if !hasUserUpdatedOnboardingStep {
+            let loadedStep = await db.loadOnboardingStep(hasSavedProfiles: !savedProfiles.isEmpty)
+            if onboardingStep != loadedStep {
+                onboardingStep = loadedStep
             }
         }
         await refreshAvailableDays(onlyLoadSelectedIfGenerationMatches: startGen)
@@ -288,6 +297,58 @@ public final class RingStore: ObservableObject {
         return true
     }
 
+    // MARK: - Onboarding & Enrollment Pre-Check
+
+    public func completeBiometricsOnboarding(with profile: UserBiometricsProfile) async {
+        hasUserUpdatedOnboardingStep = true
+        biometricsProfile = profile
+        onboardingStep = .ringEnrollmentCheck
+        try? await db.saveBiometricsProfile(profile)
+        try? await db.saveOnboardingStep(.ringEnrollmentCheck)
+    }
+
+    public func returnToBiometricsOnboarding() {
+        hasUserUpdatedOnboardingStep = true
+        if connectionPhase == .scanning && !isBusy {
+            stopScan()
+        }
+        onboardingStep = .biometrics
+        Task { try? await db.saveOnboardingStep(.biometrics) }
+    }
+
+    public func reopenEnrollmentCheck() {
+        hasUserUpdatedOnboardingStep = true
+        onboardingStep = .ringEnrollmentCheck
+        Task { try? await db.saveOnboardingStep(.ringEnrollmentCheck) }
+    }
+
+    public func completeEnrollmentCheck() {
+        hasUserUpdatedOnboardingStep = true
+        if connectionPhase == .scanning && !isBusy {
+            stopScan()
+        }
+        onboardingStep = .complete
+        Task { try? await db.saveOnboardingStep(.complete) }
+    }
+
+    /// Re-runs the BLE scan while on the enrollment check card so returning from Settings refreshes system-connected rings.
+    public func refreshEnrollmentCheckScanIfNeeded() {
+        guard onboardingStep == .ringEnrollmentCheck,
+              !hasAttachedRing,
+              !isBusy,
+              connectionPhase != .connecting,
+              connectionPhase != .discoveringServices,
+              connectionPhase != .ready else { return }
+        startScan()
+    }
+
+    private func markOnboardingCompleteIfNeeded() async {
+        guard onboardingStep != .complete else { return }
+        hasUserUpdatedOnboardingStep = true
+        onboardingStep = .complete
+        try? await db.saveOnboardingStep(.complete)
+    }
+
     // MARK: - BLE Workflows (Onboarding, Sync, Controls, Reset/Unenroll)
 
     public func startScan() {
@@ -391,6 +452,8 @@ public final class RingStore: ObservableObject {
 
         var profile = saved ?? StoredRingProfile(peripheralId: peripheral.id.uuidString, displayName: peripheral.name)
         try await self.db.upsertProfile(profile, authKey: authKey)
+        self.savedProfiles = (try? await self.db.listProfiles()) ?? self.savedProfiles
+        await self.markOnboardingCompleteIfNeeded()
         self.activeProfile = profile
         try await self.performPostAuthSync(profile: &profile, authKey: authKey, fullSyncFromStart: existingKey == nil || fullResync)
     }
@@ -398,6 +461,11 @@ public final class RingStore: ObservableObject {
     /// Probable Oura / DFU peripherals separated from other nearby BLE beacons.
     public var discoveredOuraRings: [DiscoveredRingPeripheral] {
         discoveredRings.filter(\.isProbableOura)
+    }
+
+    /// Oura / DFU peripherals currently connected by iOS (typically paired with another app such as Oura).
+    public var systemConnectedOuraRings: [DiscoveredRingPeripheral] {
+        discoveredOuraRings.filter(\.isAlreadyConnectedBySystem)
     }
 
     public func clearCacheAndRescan() {
@@ -414,6 +482,9 @@ public final class RingStore: ObservableObject {
         let wasActive = activeProfile?.peripheralId == profile.peripheralId
         if wasActive && connectionPhase == .ready {
             await session.disconnect()
+        }
+        if onboardingStep == .complete {
+            try? await db.saveOnboardingStep(.complete)
         }
         try? await db.deleteAuthKey(peripheralId: profile.peripheralId, serial: profile.serialNumber)
         try? await db.deleteProfile(peripheralId: profile.peripheralId)
@@ -553,6 +624,8 @@ public final class RingStore: ObservableObject {
         var profile = self.savedProfiles.first(where: { $0.peripheralId == claimedUUID.uuidString })
             ?? StoredRingProfile(peripheralId: claimedUUID.uuidString, displayName: livePeripheral?.name ?? fallbackName)
         try await self.db.upsertProfile(profile, authKey: authKey)
+        self.savedProfiles = (try? await self.db.listProfiles()) ?? self.savedProfiles
+        await self.markOnboardingCompleteIfNeeded()
         self.activeProfile = profile
         try await self.performPostAuthSync(profile: &profile, authKey: authKey, fullSyncFromStart: true)
     }
